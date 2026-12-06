@@ -35,6 +35,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.preference.PreferenceManager;
 import android.util.Log;
+import android.widget.Toast;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -139,9 +140,18 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
     }
     Uri returnUri = returnIntent.getData();
     if (requestMidiFile_) {
-      // Play MIDI: 今回はファイルを開けたことを確認するだけ（再生処理は次の段階）
       requestMidiFile_ = false;
       Log.d(TAG, "midi file selected: " + returnUri);
+      try {
+        InputStream midiIs = getContentResolver().openInputStream(returnUri);
+        byte[] midiData = new byte[midiIs.available()];
+        midiIs.read(midiData);
+        midiIs.close();
+        Toast.makeText(this, "MIDI読込OK: " + midiData.length + " bytes", Toast.LENGTH_LONG).show();
+      } catch (Exception e) {
+        Log.e(TAG, "midi read error", e);
+        Toast.makeText(this, "MIDI読込失敗: " + e.getMessage(), Toast.LENGTH_LONG).show();
+      }
       return;
     }
     try {
@@ -412,4 +422,4 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private boolean permissionRequestPending_;
   private UsbDevice usbDevicePending_;
   private boolean requestMidiFile_ = false;
-                         }
+        }
