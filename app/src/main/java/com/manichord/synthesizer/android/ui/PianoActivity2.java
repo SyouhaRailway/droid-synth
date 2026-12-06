@@ -198,7 +198,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       int division = ((data[12] & 0xFF) << 8) | (data[13] & 0xFF);
       int tempo = 500000; // 初期テンポ 120BPM
       int pos = 14;
-      long tickTime = 0;
       final List<Object[]> events = new ArrayList<Object[]>(); // {Long ms, byte[] msg}
       while (pos + 8 <= data.length) {
         int chunkLen = readInt(data, pos + 4);
@@ -219,7 +218,7 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
             delta = (delta << 7) | (b & 0x7F);
           } while ((b & 0x80) != 0 && pos < end);
           ticks += delta;
-          ms = tickTime + (ticks * tempo / division) / 1000;
+          ms = (ticks * tempo / division) / 1000;
           int status = data[pos] & 0xFF;
           if ((status & 0x80) != 0) {
             running = (byte) status;
@@ -251,7 +250,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
             pos++;
           }
         }
-        tickTime = ms;
         pos = end;
       }
       midiTasks_.clear();
@@ -533,4 +531,4 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private boolean permissionRequestPending_;
   private UsbDevice usbDevicePending_;
   private boolean requestMidiFile_ = false;
-          }
+                    }
