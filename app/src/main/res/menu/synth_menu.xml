@@ -2,4 +2,5 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
   <item android:id="@+id/settings" android:title="@string/settings" />
   <item android:id="@+id/load" android:title="@string/load" />
+  <item android:id="@+id/play_midi" android:title="@string/play_midi" />
 </menu>
