@@ -76,7 +76,7 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   public void onCreate(Bundle savedInstanceState) {
     Log.d("synth", "activity onCreate " + getIntent());
     super.onCreate(savedInstanceState);
-    
+
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     setContentView(R.layout.piano2);
 
@@ -111,6 +111,13 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       requestFileIntent.setType("*/*");
       requestFile();
       return true;
+    } else if (itemId == R.id.play_midi) {
+      requestFileIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+      requestFileIntent.addCategory(Intent.CATEGORY_OPENABLE);
+      requestFileIntent.setType("*/*");
+      requestMidiFile_ = true;
+      requestFile();
+      return true;
     } else {
       return super.onOptionsItemSelected(item);
     }
@@ -123,29 +130,36 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   @Override
   public void onActivityResult(int requestCode, int resultCode,
                                Intent returnIntent) {
+    super.onActivityResult(requestCode, resultCode, returnIntent);
     // If the selection didn't work
     if (resultCode != RESULT_OK) {
       Log.w(TAG, "invalid result code:"+resultCode);
-    } else {
-      // Get the file's content URI from the incoming Intent
-      Uri returnUri = returnIntent.getData();
-        try {
-          InputStream patchIs =
-                  getContentResolver().openInputStream(returnUri);
-          byte[] patchData = new byte[4104];
-          patchIs.read(patchData);
-          Log.d(TAG, "syx read from url");
-          if (synthesizerService_ != null) {
-             synthesizerService_.loadPatchBank(patchData);
-            Log.d(TAG, "Loaded Patches");
-            // reload patch names dropdown
-            loadPatchNameListUI();
-          } else {
-            Log.e(TAG, "missing Synth Service, cannot load patch bank");
-          }
-        } catch (Exception e) {
-        Log.e(TAG, "error reading", e);
+      requestMidiFile_ = false;
+      return;
+    }
+    Uri returnUri = returnIntent.getData();
+    if (requestMidiFile_) {
+      // Play MIDI: 今回はファイルを開けたことを確認するだけ（再生処理は次の段階）
+      requestMidiFile_ = false;
+      Log.d(TAG, "midi file selected: " + returnUri);
+      return;
+    }
+    try {
+      InputStream patchIs =
+              getContentResolver().openInputStream(returnUri);
+      byte[] patchData = new byte[4104];
+      patchIs.read(patchData);
+      Log.d(TAG, "syx read from url");
+      if (synthesizerService_ != null) {
+        synthesizerService_.loadPatchBank(patchData);
+        Log.d(TAG, "Loaded Patches");
+        // reload patch names dropdown
+        loadPatchNameListUI();
+      } else {
+        Log.e(TAG, "missing Synth Service, cannot load patch bank");
       }
+    } catch (Exception e) {
+      Log.e(TAG, "error reading", e);
     }
   }
 
@@ -173,7 +187,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
     super.onPause();
     SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
     prefs.unregisterOnSharedPreferenceChangeListener(this);
-
   }
 
   public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
@@ -262,7 +275,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   @TargetApi(Build.VERSION_CODES.HONEYCOMB_MR1)
   protected void onSynthConnected() {
     final MidiListener synthMidi = synthesizerService_.getMidiListener();
-    //piano_.bindTo(synthMidi);
     keyboard_.setMidiListener(synthMidi);
 
     cutoffKnob_.setKnobListener(new KnobListener() {
@@ -284,7 +296,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       }
     });
 
-    // Connect controller changes to knob views
     synthesizerService_.setMidiListener(new MidiAdapter() {
       public void onNoteOn(final int channel, final int note, final int velocity) {
         Log.d("MAKS","NoteON:"+channel+"-"+note+":"+velocity);
@@ -338,25 +349,19 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
 
       @Override
       public void onProgramChange(final int channel, final int program) {
-        // Log.d(TAG, "onProgramChange: chan"+channel+" prog:"+program);
-          runOnUiThread(new Runnable() {
-            public void run() {
-              if (program < 32) {
-                presetSpinner_.setSelection(program);
-              } else {
-                Log.i(TAG, "out of range Program change:"+program);
-              }
+        runOnUiThread(new Runnable() {
+          public void run() {
+            if (program < 32) {
+              presetSpinner_.setSelection(program);
+            } else {
+              Log.i(TAG, "out of range Program change:"+program);
             }
-          });
-        }
+          }
+        });
+      }
     });
 
-    // Populate patch names (note: we could update an existing list rather than
-    // creating a new adapter, but it probably wouldn't save all that much).
     if (presetSpinner_.getAdapter() == null) {
-      // Only set it once, which is a workaround that allows the preset
-      // selection to persist for onCreate lifetime. Of course, it should
-      // be persisted for real, instead.
       loadPatchNameListUI();
     }
 
@@ -368,7 +373,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       }
     });
 
-    // Handle any pending USB device events
     if (usbDevicePending_ != null) {
       synthesizerService_.connectUsbMidi(usbDevicePending_);
       usbDevicePending_ = null;
@@ -398,7 +402,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
     synthesizerService_.setMidiListener(null);
   }
 
-  //private PianoView piano_;
   private KeyboardView keyboard_;
   private KnobView cutoffKnob_;
   private KnobView resonanceKnob_;
@@ -407,4 +410,5 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private PendingIntent permissionIntent_;
   private boolean permissionRequestPending_;
   private UsbDevice usbDevicePending_;
-}
+  private boolean requestMidiFile_ = false;
+      }
