@@ -210,6 +210,7 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
 
   @Override
   protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
     Log.d(TAG, "activity onNewIntent " + intent);
     connectUsbFromIntent(intent);
   }
@@ -411,4 +412,4 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private boolean permissionRequestPending_;
   private UsbDevice usbDevicePending_;
   private boolean requestMidiFile_ = false;
-      }
+                         }
