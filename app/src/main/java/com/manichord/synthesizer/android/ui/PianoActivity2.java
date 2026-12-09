@@ -80,6 +80,9 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private final Handler midiHandler_ = new Handler();
   private final List<Runnable> midiTasks_ = new ArrayList<Runnable>();
 
+  // 設定保存用
+  private static final String PREFS_NAME_ = "piano_prefs";
+
   @Override
   public void onCreate(Bundle savedInstanceState) {
     Log.d("synth", "activity onCreate " + getIntent());
@@ -151,6 +154,9 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
         byte[] midiData = readAll(getContentResolver().openInputStream(returnUri));
         String head = new String(midiData, 0, 4, "ISO-8859-1");
         Toast.makeText(this, "先頭4文字: " + head + " / " + midiData.length + " bytes", Toast.LENGTH_LONG).show();
+        getSharedPreferences(PREFS_NAME_, MODE_PRIVATE).edit()
+                .putString("midi_uri", returnUri.toString())
+                .apply();
         playMidi(midiData);
       } catch (Exception e) {
         Log.e(TAG, "midi read error", e);
@@ -164,6 +170,9 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       byte[] patchData = new byte[4104];
       patchIs.read(patchData);
       Log.d(TAG, "syx read from url");
+      getSharedPreferences(PREFS_NAME_, MODE_PRIVATE).edit()
+              .putString("syx_uri", returnUri.toString())
+              .apply();
       if (synthesizerService_ != null) {
         synthesizerService_.loadPatchBank(patchData);
         Log.d(TAG, "Loaded Patches");
@@ -531,4 +540,4 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private boolean permissionRequestPending_;
   private UsbDevice usbDevicePending_;
   private boolean requestMidiFile_ = false;
-                    }
+          }
