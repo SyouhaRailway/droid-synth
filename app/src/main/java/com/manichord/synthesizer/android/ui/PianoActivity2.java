@@ -16,7 +16,9 @@
 
 package com.manichord.synthesizer.android.ui;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 
 import android.annotation.TargetApi;
@@ -32,9 +34,11 @@ import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.ParcelFileDescriptor;
 import android.preference.PreferenceManager;
 import android.util.Log;
+import android.widget.Toast;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -72,11 +76,18 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
 
   private static String TAG = PianoActivity2.class.toString();
 
+  // MIDI再生用
+  private final Handler midiHandler_ = new Handler();
+  private final List<Runnable> midiTasks_ = new ArrayList<Runnable>();
+
+  // 設定保存用
+  private static final String PREFS_NAME_ = "piano_prefs";
+
   @Override
   public void onCreate(Bundle savedInstanceState) {
     Log.d("synth", "activity onCreate " + getIntent());
     super.onCreate(savedInstanceState);
-    
+
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     setContentView(R.layout.piano2);
 
@@ -111,6 +122,13 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       requestFileIntent.setType("*/*");
       requestFile();
       return true;
+    } else if (itemId == R.id.play_midi) {
+      requestFileIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+      requestFileIntent.addCategory(Intent.CATEGORY_OPENABLE);
+      requestFileIntent.setType("*/*");
+      requestMidiFile_ = true;
+      requestFile();
+      return true;
     } else {
       return super.onOptionsItemSelected(item);
     }
@@ -123,35 +141,164 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   @Override
   public void onActivityResult(int requestCode, int resultCode,
                                Intent returnIntent) {
-    // If the selection didn't work
+    super.onActivityResult(requestCode, resultCode, returnIntent);
     if (resultCode != RESULT_OK) {
       Log.w(TAG, "invalid result code:"+resultCode);
-    } else {
-      // Get the file's content URI from the incoming Intent
-      Uri returnUri = returnIntent.getData();
-        try {
-          InputStream patchIs =
-                  getContentResolver().openInputStream(returnUri);
-          byte[] patchData = new byte[4104];
-          patchIs.read(patchData);
-          Log.d(TAG, "syx read from url");
-          if (synthesizerService_ != null) {
-             synthesizerService_.loadPatchBank(patchData);
-            Log.d(TAG, "Loaded Patches");
-            // reload patch names dropdown
-            loadPatchNameListUI();
-          } else {
-            Log.e(TAG, "missing Synth Service, cannot load patch bank");
-          }
-        } catch (Exception e) {
-        Log.e(TAG, "error reading", e);
-      }
+      requestMidiFile_ = false;
+      return;
     }
+    Uri returnUri = returnIntent.getData();
+    if (requestMidiFile_) {
+      requestMidiFile_ = false;
+      try {
+        getContentResolver().takePersistableUriPermission(returnUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        byte[] midiData = readAll(getContentResolver().openInputStream(returnUri));
+        String head = new String(midiData, 0, 4, "ISO-8859-1");
+        Toast.makeText(this, "先頭4文字: " + head + " / " + midiData.length + " bytes", Toast.LENGTH_LONG).show();
+        getSharedPreferences(PREFS_NAME_, MODE_PRIVATE).edit()
+                .putString("midi_uri", returnUri.toString())
+                .apply();
+        playMidi(midiData);
+      } catch (Exception e) {
+        Log.e(TAG, "midi read error", e);
+        Toast.makeText(this, "MIDI読込失敗: " + e.getMessage(), Toast.LENGTH_LONG).show();
+      }
+      return;
+    }
+    try {
+      getContentResolver().takePersistableUriPermission(returnUri,
+              Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      InputStream patchIs =
+              getContentResolver().openInputStream(returnUri);
+      byte[] patchData = new byte[4104];
+      patchIs.read(patchData);
+      Log.d(TAG, "syx read from url");
+      getSharedPreferences(PREFS_NAME_, MODE_PRIVATE).edit()
+              .putString("syx_uri", returnUri.toString())
+              .apply();
+      if (synthesizerService_ != null) {
+        synthesizerService_.loadPatchBank(patchData);
+        Log.d(TAG, "Loaded Patches");
+        loadPatchNameListUI();
+      } else {
+        Log.e(TAG, "missing Synth Service, cannot load patch bank");
+      }
+    } catch (Exception e) {
+      Log.e(TAG, "error reading", e);
+    }
+  }
+
+  private static byte[] readAll(InputStream is) throws Exception {
+    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    byte[] buf = new byte[4096];
+    int n;
+    while ((n = is.read(buf)) != -1) {
+      bos.write(buf, 0, n);
+    }
+    is.close();
+    return bos.toByteArray();
+  }
+
+  // 標準MIDIファイルから、note on/offを取り出して時間順に鳴らす（簡易版）
+  private void playMidi(final byte[] data) {
+    stopMidiPlayback();
+    try {
+      if (data.length < 14 || data[0] != 'M' || data[1] != 'T' || data[2] != 'h' || data[3] != 'd') {
+        Toast.makeText(this, "MIDIではありません", Toast.LENGTH_LONG).show();
+        return;
+      }
+      int division = ((data[12] & 0xFF) << 8) | (data[13] & 0xFF);
+      int tempo = 500000; // 初期テンポ 120BPM
+      int pos = 14;
+      final List<Object[]> events = new ArrayList<Object[]>(); // {Long ms, byte[] msg}
+      while (pos + 8 <= data.length) {
+        int chunkLen = readInt(data, pos + 4);
+        pos += 8;
+        if (!(data[pos - 8] == 'M' && data[pos - 7] == 'T' && data[pos - 6] == 'r' && data[pos - 5] == 'k')) {
+          pos += chunkLen;
+          continue;
+        }
+        int end = Math.min(pos + chunkLen, data.length);
+        long ticks = 0;
+        long ms = 0;
+        byte running = 0;
+        while (pos < end) {
+          int delta = 0;
+          int b;
+          do {
+            b = data[pos++] & 0xFF;
+            delta = (delta << 7) | (b & 0x7F);
+          } while ((b & 0x80) != 0 && pos < end);
+          ticks += delta;
+          ms = (ticks * tempo / division) / 1000;
+          int status = data[pos] & 0xFF;
+          if ((status & 0x80) != 0) {
+            running = (byte) status;
+            pos++;
+          } else {
+            status = running & 0xFF;
+          }
+          int type = status & 0xF0;
+          if (status == 0xFF) { // meta
+            int metaType = data[pos++] & 0xFF;
+            int len = 0; int lb;
+            do { lb = data[pos++] & 0xFF; len = (len << 7) | (lb & 0x7F); } while ((lb & 0x80) != 0);
+            if (metaType == 0x51 && len == 3) {
+              tempo = ((data[pos] & 0xFF) << 16) | ((data[pos + 1] & 0xFF) << 8) | (data[pos + 2] & 0xFF);
+            }
+            pos += len;
+          } else if (status == 0xF0 || status == 0xF7) { // sysex
+            int len = 0; int lb;
+            do { lb = data[pos++] & 0xFF; len = (len << 7) | (lb & 0x7F); } while ((lb & 0x80) != 0);
+            pos += len;
+          } else if (type == 0x80 || type == 0x90 || type == 0xA0 || type == 0xB0 || type == 0xE0) {
+            byte d1 = data[pos++]; byte d2 = data[pos++];
+            if (type == 0x90 || type == 0x80) {
+              events.add(new Object[] { ms, new byte[] { (byte) status, d1, d2 } });
+            }
+          } else if (type == 0xC0 || type == 0xD0) {
+            pos++;
+          } else {
+            pos++;
+          }
+        }
+        pos = end;
+      }
+      midiTasks_.clear();
+      for (final Object[] ev : events) {
+        long at = (Long) ev[0];
+        final byte[] msg = (byte[]) ev[1];
+        Runnable r = new Runnable() {
+          public void run() {
+            sendMidiBytes(msg);
+          }
+        };
+        midiTasks_.add(r);
+        midiHandler_.postDelayed(r, at);
+      }
+      Toast.makeText(this, "再生開始: " + events.size() + " events", Toast.LENGTH_LONG).show();
+    } catch (Exception e) {
+      Log.e(TAG, "midi parse error", e);
+      Toast.makeText(this, "MIDI解析失敗: " + e.getMessage(), Toast.LENGTH_LONG).show();
+    }
+  }
+
+  private static int readInt(byte[] d, int p) {
+    return ((d[p] & 0xFF) << 24) | ((d[p + 1] & 0xFF) << 16) | ((d[p + 2] & 0xFF) << 8) | (d[p + 3] & 0xFF);
+  }
+
+  private void stopMidiPlayback() {
+    for (Runnable r : midiTasks_) {
+      midiHandler_.removeCallbacks(r);
+    }
+    midiTasks_.clear();
   }
 
   @Override
   protected void onDestroy() {
     Log.d(TAG, "activity onDestroy");
+    stopMidiPlayback();
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB_MR1) {
       unregisterReceiver(usbReceiver_);
     }
@@ -173,7 +320,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
     super.onPause();
     SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
     prefs.unregisterOnSharedPreferenceChangeListener(this);
-
   }
 
   public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
@@ -197,6 +343,7 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
 
   @Override
   protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
     Log.d(TAG, "activity onNewIntent " + intent);
     connectUsbFromIntent(intent);
   }
@@ -253,7 +400,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   };
 
   public void sendMidiBytes(byte[] buf) {
-    // TODO: in future we'll want to reflect MIDI to UI (knobs turn, keys press)
     if (synthesizerService_ != null) {
       synthesizerService_.sendRawMidi(buf);
     }
@@ -262,7 +408,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   @TargetApi(Build.VERSION_CODES.HONEYCOMB_MR1)
   protected void onSynthConnected() {
     final MidiListener synthMidi = synthesizerService_.getMidiListener();
-    //piano_.bindTo(synthMidi);
     keyboard_.setMidiListener(synthMidi);
 
     cutoffKnob_.setKnobListener(new KnobListener() {
@@ -284,7 +429,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       }
     });
 
-    // Connect controller changes to knob views
     synthesizerService_.setMidiListener(new MidiAdapter() {
       public void onNoteOn(final int channel, final int note, final int velocity) {
         Log.d("MAKS","NoteON:"+channel+"-"+note+":"+velocity);
@@ -338,25 +482,19 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
 
       @Override
       public void onProgramChange(final int channel, final int program) {
-        // Log.d(TAG, "onProgramChange: chan"+channel+" prog:"+program);
-          runOnUiThread(new Runnable() {
-            public void run() {
-              if (program < 32) {
-                presetSpinner_.setSelection(program);
-              } else {
-                Log.i(TAG, "out of range Program change:"+program);
-              }
+        runOnUiThread(new Runnable() {
+          public void run() {
+            if (program < 32) {
+              presetSpinner_.setSelection(program);
+            } else {
+              Log.i(TAG, "out of range Program change:"+program);
             }
-          });
-        }
+          }
+        });
+      }
     });
 
-    // Populate patch names (note: we could update an existing list rather than
-    // creating a new adapter, but it probably wouldn't save all that much).
     if (presetSpinner_.getAdapter() == null) {
-      // Only set it once, which is a workaround that allows the preset
-      // selection to persist for onCreate lifetime. Of course, it should
-      // be persisted for real, instead.
       loadPatchNameListUI();
     }
 
@@ -368,7 +506,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
       }
     });
 
-    // Handle any pending USB device events
     if (usbDevicePending_ != null) {
       synthesizerService_.connectUsbMidi(usbDevicePending_);
       usbDevicePending_ = null;
@@ -382,6 +519,21 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
             usbManager.requestPermission(device, permissionIntent_);
           }
         }
+      }
+    }
+
+    // 起動時に保存済みのsyxを読み直す
+    SharedPreferences saved = getSharedPreferences(PREFS_NAME_, MODE_PRIVATE);
+    String syxUri = saved.getString("syx_uri", null);
+    if (syxUri != null) {
+      try {
+        InputStream is = getContentResolver().openInputStream(Uri.parse(syxUri));
+        byte[] patchData = readAll(is);
+        synthesizerService_.loadPatchBank(patchData);
+        loadPatchNameListUI();
+        Log.d(TAG, "syx reloaded on start");
+      } catch (Exception e) {
+        Log.e(TAG, "syx reload failed", e);
       }
     }
   }
@@ -398,7 +550,6 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
     synthesizerService_.setMidiListener(null);
   }
 
-  //private PianoView piano_;
   private KeyboardView keyboard_;
   private KnobView cutoffKnob_;
   private KnobView resonanceKnob_;
@@ -406,5 +557,4 @@ public class PianoActivity2 extends SynthActivity implements OnSharedPreferenceC
   private Spinner presetSpinner_;
   private PendingIntent permissionIntent_;
   private boolean permissionRequestPending_;
-  private UsbDevice usbDevicePending_;
-}
+  private UsbDevice 
